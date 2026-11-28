@@ -71,6 +71,8 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 # cookie over plain HTTP. Defaults off so the app still works before
 # that's set up.
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("FORCE_HTTPS_COOKIES", "false").lower() == "true"
+# Lax is what browsers assume anyway; saying it keeps the login cookie out of cross-site POSTs everywhere.
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 # ---------------------------------------------------------------------------
 # LOGGING
@@ -505,9 +507,34 @@ def load_config() -> dict:
     return EMPTY_CONFIG
 
 
+_CONFIG_SAVE_LOCK = threading.Lock()
+
+
 def save_config(cfg: dict) -> None:
-    with open(CONFIG_PATH, "w") as f:
-        json.dump(cfg, f, indent=2)
+    """Writes config.json whole or not at all: the text goes to a temporary file beside it and
+    is moved into place, so a crash (or two saves at the same moment, now that gunicorn runs
+    several threads) can never leave a half-written file that would not load next start."""
+    with _CONFIG_SAVE_LOCK:
+        temp_path = f"{CONFIG_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(temp_path, "w") as f:
+                json.dump(cfg, f, indent=2)
+            try:  # keep the permissions of the file being replaced (a person may have locked it down)
+                os.chmod(temp_path, os.stat(CONFIG_PATH).st_mode & 0o7777)
+            except OSError:
+                pass
+            os.replace(temp_path, CONFIG_PATH)
+        except OSError:
+            # The folder will not take a new file (a single file mounted into the container, say):
+            # write the old way rather than fail to save.
+            with open(CONFIG_PATH, "w") as f:
+                json.dump(cfg, f, indent=2)
+        finally:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
 
 
 def dedupe_names(entries: list) -> list:
@@ -706,6 +733,47 @@ def csrf_protect():
     submitted = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
     if not expected or not submitted or not secrets.compare_digest(expected, submitted):
         return jsonify({"ok": False, "error": "Session expired or invalid - please refresh the page."}), 403
+
+# Browser security headers, sent on every answer. The Content-Security-Policy is deliberately
+# partial: it limits where the page may be framed, which <base> and form targets it may use and
+# bans plugins, but says nothing about scripts or styles because the dashboard is built with
+# inline scripts and `innerHTML` (a policy that forbids those would break it). Set
+# ARRVANTAGE_ALLOW_FRAMING=true to let another page (Homepage, Heimdall...) embed the dashboard
+# in an iframe: that drops X-Frame-Options and frame-ancestors, nothing else.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": "base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'self'",
+}
+
+
+def allow_framing() -> bool:
+    return os.environ.get("ARRVANTAGE_ALLOW_FRAMING", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@app.after_request
+def add_security_headers(response):
+    for name, value in SECURITY_HEADERS.items():
+        if allow_framing() and name == "X-Frame-Options":
+            continue
+        if allow_framing() and name == "Content-Security-Policy":
+            value = value.replace("; frame-ancestors 'self'", "")
+        response.headers.setdefault(name, value)
+    return response
+
+
+def client_on_private_network() -> bool:
+    """True when the request comes from this machine or a private/LAN address (the proxy's
+    X-Forwarded-For is applied by ProxyFix first). Used to keep the one request-making route
+    that is open before setup (the Test button) off the public internet."""
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -2746,6 +2814,20 @@ def qbt_headers(downloader: dict) -> dict:
     return {"Authorization": f"Bearer {downloader.get('api_key', '')}"}
 
 
+QBT_KEY_HELP = ("qBittorrent refused the API key - arrVantage signs in with a qBittorrent API key "
+                "(qBittorrent 5.2 or newer: Preferences, WebUI, API Key; it starts with qbt_)")
+
+
+def qbt_error_words(err) -> str:
+    """A failed qBittorrent call as words. A refused key (401/403) says what kind of key
+    is needed, because a qBittorrent older than 5.2 has no API keys and refuses every
+    request the same way; anything else keeps the library's own message."""
+    if isinstance(err, requests.exceptions.HTTPError) and err.response is not None \
+            and err.response.status_code in (401, 403):
+        return QBT_KEY_HELP
+    return str(err)
+
+
 def fetch_qbittorrent_torrents(downloader: dict) -> dict:
     try:
         response = requests.get(
@@ -2754,7 +2836,7 @@ def fetch_qbittorrent_torrents(downloader: dict) -> dict:
         )
         response.raise_for_status()
     except requests.exceptions.RequestException as err:
-        return {"error": str(err), "torrents": []}
+        return {"error": qbt_error_words(err), "torrents": []}
 
     torrents = [
         {
@@ -2794,7 +2876,7 @@ def fetch_qbittorrent_transfer_info(downloader: dict) -> dict:
         response.raise_for_status()
         data = response.json()
     except requests.exceptions.RequestException as err:
-        return {"error": str(err), "connection_status": "", "dl_speed": 0, "up_speed": 0}
+        return {"error": qbt_error_words(err), "connection_status": "", "dl_speed": 0, "up_speed": 0}
 
     return {
         "error": None,
@@ -6378,6 +6460,15 @@ def _summarize_services(services: dict) -> tuple:
                 })
                 continue
 
+            if group == "media_servers" and result.get("busy"):
+                # A warning, never an outage: the server answered, it is just busy (see plex_is_busy).
+                items.append({
+                    "id": f"service:{service_type}:{name}:busy", "severity": "warning", "kind": "service",
+                    "title": f"{name} is busy", "detail": str(result["busy"]),
+                    "services": [name], "service_type": service_type, "view": None,
+                    "hideable": True, "hide_key": f"service:{service_type}:{name}:busy",
+                })
+
             if group == "media_servers" and result.get("failing_sources"):
                 failing = result["failing_sources"]
                 what = _name_list([f"{f['name']} ({'refresh failed' if f['problem'] == 'error' else 'not refreshed lately'})" for f in failing])
@@ -6626,11 +6717,32 @@ def probe_media_server(server: dict) -> dict:
             response = requests.get(
                 f"{server['url'].rstrip('/')}{path}", headers={"Accept": "application/json"}, timeout=10,
             )
+            if server["type"] == "plex" and plex_is_busy(response):
+                return {"error": None, "busy": "Plex answered that it is busy (for example moving its database after an update)"}
             response.raise_for_status()
             return {"error": None}
         except requests.exceptions.RequestException as err:
             last_error = err
     return {"error": str(last_error) or last_error.__class__.__name__}
+
+
+def plex_is_busy(response) -> bool:
+    """True when Plex itself answered 503 because it is in maintenance, for example while it
+    migrates its database after an update (a Plex 1.43.6 beta started reporting the progress in
+    that answer). That is not an outage, so it must not raise a critical alert. A 503 from a
+    reverse proxy or a dead container looks the same by status alone, so it only counts when the
+    answer is recognisably Plex's: its `X-Plex-Protocol` header, or the words Plex, maintenance or
+    migration in the body. UNVERIFIED against a real migrating server (the header and body wording
+    are assumptions); a 503 that does not match still counts as down, as it always did."""
+    try:
+        if response.status_code != 503:
+            return False
+        if response.headers.get("X-Plex-Protocol"):
+            return True
+        text = (response.text or "")[:2000].lower()
+        return any(word in text for word in ("plex", "maintenance", "migrat"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def gather_attention(force: bool = False) -> dict:
@@ -7142,6 +7254,10 @@ def _run_settings_test():
         user = current_user()
         if not user or user.get("role") != "admin":
             return jsonify({"ok": False, "error": "administrator access required"}), 403
+    elif not client_on_private_network():
+        # Before the first account exists anyone who can reach this page may press Test, and Test
+        # makes the server call any address it is given - so only a LAN or local browser may.
+        return jsonify({"ok": False, "error": "finish the first-time setup from a computer on your own network"}), 403
 
     body = request.get_json(force=True)
     category = body.get("category")       # "instance" | "media_server" | "requester" | "tmdb" | "downloader"
@@ -7355,6 +7471,9 @@ def _run_settings_test():
         response.raise_for_status()
     except requests.exceptions.HTTPError:
         detail = response.text[:200] if response is not None else "no response body"
+        if category == "downloader" and kind_or_type == "qbittorrent" and response.status_code in (401, 403):
+            hint = "" if credential.startswith("qbt_") else " (a qBittorrent key starts with qbt_)"
+            return jsonify({"ok": False, "error": f"HTTP {response.status_code}: {QBT_KEY_HELP}{hint}"})
         if category == "media_server" and kind_or_type in ("jellyfin", "emby") and response.status_code in (401, 403):
             return jsonify({"ok": False, "error": (
                 f"HTTP {response.status_code}: the server rejected this API key. Create one in the "
@@ -7363,7 +7482,39 @@ def _run_settings_test():
     except requests.exceptions.RequestException as err:
         return jsonify({"ok": False, "error": str(err)})
 
-    return jsonify({"ok": True})
+    answer = {"ok": True}
+    version = remote_version(category, kind_or_type, response)
+    if version:
+        answer["version"] = version
+    return jsonify(answer)
+
+
+_VERSION_TEXT = re.compile(r"^[A-Za-z0-9._+\-]{1,40}$")
+
+
+def remote_version(category: str, kind_or_type: str, response) -> str:
+    """The version a service reported to the Test button, or "" when that service does not
+    say (or says something that does not look like a version). It lets a person see at once
+    that a server upgraded to, say, Sonarr 5 or Jellyfin 12. Pure apart from reading the
+    response; never raises."""
+    try:
+        if category == "downloader" and kind_or_type == "qbittorrent":
+            found = response.text.strip()
+        else:
+            data = response.json()
+            if not isinstance(data, dict):
+                return ""
+            if category == "media_server" and kind_or_type in ("jellyfin", "emby"):
+                found = data.get("Version")
+            elif (category == "instance" and kind_or_type != "comic") or category == "indexerserver" \
+                    or (category == "downloader" and kind_or_type == "sabnzbd"):
+                found = data.get("version")
+            else:
+                return ""
+        found = str(found).strip() if found is not None else ""
+        return found if _VERSION_TEXT.match(found) else ""
+    except Exception:  # noqa: BLE001 - a missing version must never fail the test
+        return ""
 
 
 def parse_indexed_entries(form, prefix: str, fields: list) -> list:

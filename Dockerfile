@@ -79,6 +79,13 @@ ENV PORT=5000
 # single-user tool with no database, where the concurrency multiple
 # workers exist for was never really needed in the first place.
 #
+# --threads: still ONE process (so the in-memory CONFIG/USERS stay a single copy), but
+# several requests can now run at once inside it. Before this, one slow media server
+# (calls wait 8-15 s) stalled every other tab behind it. The shared caches already have
+# locks (they are also touched by the background monitor and the fetch pool) and
+# save_config() now writes atomically under a lock. Set GUNICORN_THREADS=1 to go back
+# to one request at a time if it ever misbehaves.
+#
 # --no-control-socket: gunicorn 26 opens a control socket under the user's
 # home directory (~/.gunicorn/gunicorn.ctl). appuser is created with -M (no
 # home), so it logged "Control server error: [Errno 13] Permission denied:
@@ -90,4 +97,4 @@ ENV PORT=5000
 # inside that shell replaces the shell process with gunicorn itself,
 # so signals like SIGTERM reach gunicorn directly for a clean shutdown
 # instead of being absorbed by an intermediate shell process.
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 1 --timeout 90 --no-control-socket app:app"]
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads ${GUNICORN_THREADS:-4} --timeout 90 --no-control-socket app:app"]

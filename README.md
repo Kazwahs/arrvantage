@@ -76,6 +76,8 @@ Then open `http://<your-server>:5000` and connect your services (API URLs + keys
 | `PORT` | The port arrVantage listens on inside the container. If you change it, change the right-hand side of the port mapping to match. | `5000` |
 | `LOG_LEVEL` | How much arrVantage writes to its log: `WARNING` (default), `INFO`, `DEBUG` or `ERROR`. See [Logs](#logs) below. | `WARNING` |
 | `MONITOR_INTERVAL` | Seconds between background checks, which feed the service history and the alerts. `0` switches them off (Needs attention is then only checked while the dashboard is open). Anything from 30 to 3600. | `60` |
+| `ARRVANTAGE_ALLOW_FRAMING` | arrVantage tells browsers not to show it inside another page. Set to `true` only if you embed it in a dashboard such as Homepage or Heimdall with an iframe. | `false` |
+| `GUNICORN_THREADS` | How many requests the single arrVantage process can work on at once. Set to `1` to go back to one at a time if anything ever misbehaves. | `4` |
 
 ## Logs
 

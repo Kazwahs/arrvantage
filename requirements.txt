@@ -1,3 +1,6 @@
-Flask>=3.0
-requests>=2.31
-gunicorn>=22.0
+# Pinned to the versions the test suite runs against, so two builds of one release match.
+# Dependabot (.github/dependabot.yml) proposes bumps; the tests must pass before an image builds.
+Flask==3.1.3
+Werkzeug==3.1.9
+requests==2.34.2
+gunicorn==26.2.0

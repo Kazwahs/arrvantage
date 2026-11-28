@@ -1394,7 +1394,7 @@
 
                 if (result.ok) {
                     testedOk[key] = true;
-                    statusEl.textContent = 'Connected';
+                    statusEl.textContent = result.version ? 'Connected (version ' + result.version + ')' : 'Connected';
                     statusEl.className = 'test-status test-ok';
                 } else {
                     testedOk[key] = false;
