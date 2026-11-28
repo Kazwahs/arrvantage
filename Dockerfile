@@ -1,6 +1,6 @@
 # Python's official slim image - small, but has everything needed to
 # install Flask/gunicorn without extra build tools.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # Without this, Python buffers stdout when it's not attached to a real
 # terminal (always true in a container) - meaning print() statements
