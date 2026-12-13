@@ -226,6 +226,10 @@
                         <h2 class="modal-section-title" id="home-transcoders-heading">Transcoders</h2>
                         <div class="home-panel-body stat-grid" id="home-transcoders-body"></div>
                     </section>
+                    <section class="home-panel" data-panel="requests" data-label="Requests" aria-labelledby="home-requests-heading" hidden>
+                        <h2 class="modal-section-title" id="home-requests-heading">Requests</h2>
+                        <div class="home-panel-body stat-grid stat-grid--narrow" id="home-requests-body"></div>
+                    </section>
                 </div>
 
                 <div id="home-stats-status" class="modal-loading">Loading...</div>
@@ -1380,6 +1384,7 @@
                 homeStatsLoaded = true;
                 hydrateBookOrbitHome();
                 hydrateDispatcharrHome();
+                loadRequestsPanel();
 
                 if (any) {
                     status.hidden = true;
@@ -3170,6 +3175,30 @@
                               : '<div class="stat-foot">Playlists and guides refreshing</div>');
             el.hidden = false;
             el.innerHTML = `<strong>${sum.channels.toLocaleString()}</strong> channel${sum.channels === 1 ? '' : 's'}${watching}${health}`;
+        }
+
+        // Seerr / Overseerr request counts (GET /api/seerr/summary). Only whole
+        // numbers the server sent are shown; no requester or a failed call
+        // leaves the panel hidden.
+        async function loadRequestsPanel() {
+            const panel = document.querySelector('.home-panel[data-panel="requests"]');
+            const body = document.getElementById('home-requests-body');
+            if (!panel || !body) return;
+            try {
+                const response = await fetch('/api/seerr/summary');
+                if (!response.ok) { panel.hidden = true; return; }
+                const sum = await response.json();
+                const cards = [];
+                if (typeof sum.total === 'number') cards.push({label: 'Total requests', value: sum.total});
+                (sum.counts || []).forEach(c => cards.push(c));
+                body.innerHTML = cards.map(c => `
+                        <div class="stat-card stat-card--compact" data-card="${escapeAttr(c.label)}">
+                            <div class="stat-value stat-value--md">${Number(c.value).toLocaleString()}</div>
+                            <div class="stat-label">${escapeHtml(c.label)}</div>
+                        </div>`).join('');
+                panel.hidden = !cards.length;
+            } catch (err) { /* keep what is shown; the next refresh tries again */ }
+            refreshPanelTools();
         }
 
         function hydrateDispatcharrHome() {

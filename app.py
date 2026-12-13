@@ -2266,6 +2266,78 @@ def fetch_seerr_requests(requester, media_type) -> dict:
     return {"error": None, "request_items": request_items}
 
 
+# Seerr's request count (GET /api/v1/request/count). Overseerr's answer is
+# {total, movie, tv, pending, approved, declined, processing, available};
+# Seerr 3.0 release notes say a completed count was added ("Add completed
+# count to request count API"), but the exact field name was never seen, so
+# the view below only takes whole-number fields it knows by name and shows
+# whichever arrive; nothing is ever guessed or shown as 0.
+SEERR_COUNT_FIELDS = (
+    ("pending", "Pending approval"),
+    ("approved", "Approved"),
+    ("processing", "Processing"),
+    ("available", "Available"),
+    ("completed", "Completed"),
+    ("declined", "Declined"),
+    ("failed", "Failed"),
+)
+SEERR_SUMMARY_TTL = 60
+_SEERR_SUMMARY: dict = {}  # (address, key) -> (monotonic time, answer); successes only
+
+
+def seerr_summary_view(data) -> dict:
+    """Pure: turn Seerr's request-count answer into labelled whole numbers."""
+    if not isinstance(data, dict):
+        return {"total": None, "counts": []}
+
+    def whole(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    counts = []
+    for key, label in SEERR_COUNT_FIELDS:
+        value = whole(data.get(key))
+        if value is not None:
+            counts.append({"key": key, "label": label, "value": value})
+    return {"total": whole(data.get("total")), "counts": counts}
+
+
+def fetch_seerr_summary(requester) -> dict:
+    """The request counts for the active requester, or {"error": "plain words"}."""
+    if requester is None:
+        return {"error": "no requester is configured/enabled"}
+    cache_key = (requester["url"], requester["credential"])
+    cached = _SEERR_SUMMARY.get(cache_key)
+    if cached and time.monotonic() - cached[0] < SEERR_SUMMARY_TTL:
+        return cached[1]
+    url = requester["url"].rstrip("/") + "/api/v1/request/count"
+    try:
+        response = requests.get(url, headers=seerr_headers(requester), timeout=10)
+        response.raise_for_status()
+        data = response.json()
+    except requests.exceptions.HTTPError:
+        return {"error": f"HTTP error {response.status_code} - check requester API key"}
+    except ValueError:  # before RequestException: requests' own JSONDecodeError is both
+        return {"error": "unexpected answer - is this the right address?"}
+    except requests.exceptions.RequestException as err:
+        return {"error": short_request_error(err)}
+    view = seerr_summary_view(data)
+    if view["total"] is None and not view["counts"]:
+        return {"error": "unexpected answer - is this the right address?"}
+    answer = {"error": None, "name": requester.get("name", ""), **view}
+    _SEERR_SUMMARY[cache_key] = (time.monotonic(), answer)
+    return answer
+
+
+@app.route("/api/seerr/summary")
+@login_required
+def api_seerr_summary():
+    requester = get_active_requester()
+    if not requester:
+        return jsonify({"error": "no requester is configured/enabled"}), 404
+    answer = fetch_seerr_summary(requester)
+    return jsonify(answer), (502 if answer.get("error") else 200)
+
+
 @app.route("/api/seerr/search")
 @login_required
 @permission_required("requesting")
@@ -7038,7 +7110,7 @@ def api_coming_up():
 # The Home page is a stack of these panels. Each user can reorder them and
 # hide the ones they don't use; that choice is stored on their own user
 # record in config.json, so it follows them to every browser and device.
-HOME_PANELS = ("attention", "comingup", "downloads", "libraries", "mediaservers", "indexers", "transcoders")
+HOME_PANELS = ("attention", "comingup", "downloads", "libraries", "mediaservers", "indexers", "transcoders", "requests")
 # The panels made of cards a person can put in their own order.
 CARD_PANELS = ("libraries", "mediaservers", "indexers", "transcoders")
 MAX_CARDS_PER_PANEL = 100

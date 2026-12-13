@@ -162,6 +162,7 @@ What exists today, and what is on the list. The unchecked items are ideas, not p
 - [x] Telegram and email alerts
 - [x] Slack, Pushover and Gotify alerts
 - [x] A Downloads panel on Home: qBittorrent and SABnzbd speeds and active queue in one place
+- [x] A Requests panel on Home: Seerr / Overseerr request counts (pending, approved, processing, available, and completed on Seerr 3.0 and newer). Only the numbers your Seerr sends are shown
 - [x] Book releases in Coming Up (Readarr / Chaptarr). Built from Readarr's published API; please report it if Chaptarr answers differently
 - [x] BookOrbit: uptime check, alerts and a link; with an API key (BookOrbit 3.8+) a Library tab (pick a library, sort, search, open any book for its details), Recently Added, a Home card, and an "Already in BookOrbit" note on Librarr searches
 - [x] Dispatcharr: uptime check, alerts and a link; with an API key a Channels tab, Playlists & Guides (refresh status, with a warning when one stops refreshing), Now Watching and a Home card. Now Watching was built before it could be seen with a real viewer, so please report it if it looks wrong while someone is watching
