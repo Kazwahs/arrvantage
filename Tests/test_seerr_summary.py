@@ -26,6 +26,14 @@ class TestView:
         view = app_module.seerr_summary_view({"total": 4, "completed": 3})
         assert [c["label"] for c in view["counts"]] == ["Completed"]
 
+    def test_a_zero_available_beside_completed_is_left_out(self, app_module):
+        view = app_module.seerr_summary_view({"total": 4, "available": 0, "completed": 3})
+        assert [c["key"] for c in view["counts"]] == ["completed"]
+        keep = app_module.seerr_summary_view({"total": 4, "available": 2, "completed": 3})
+        assert [c["key"] for c in keep["counts"]] == ["available", "completed"]
+        old = app_module.seerr_summary_view({"total": 4, "available": 0, "pending": 1})
+        assert [c["key"] for c in old["counts"]] == ["pending", "available"]
+
     def test_wrong_types_are_skipped_never_shown_as_zero(self, app_module):
         view = app_module.seerr_summary_view({"total": "7", "pending": True, "approved": -1, "declined": 1.5, "available": 2})
         assert view["total"] is None

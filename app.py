@@ -2275,7 +2275,7 @@ def fetch_seerr_requests(requester, media_type) -> dict:
 SEERR_COUNT_FIELDS = (
     ("pending", "Pending approval"),
     ("approved", "Approved"),
-    ("processing", "Processing"),
+    ("processing", "Processing (part of approved)"),
     ("available", "Available"),
     ("completed", "Completed"),
     ("declined", "Declined"),
@@ -2298,6 +2298,10 @@ def seerr_summary_view(data) -> dict:
         value = whole(data.get(key))
         if value is not None:
             counts.append({"key": key, "label": label, "value": value})
+    # Seerr 3 reports finished requests as "completed" and leaves "available"
+    # at 0, so a lone 0 beside a completed count is noise, not information.
+    if any(c["key"] == "completed" for c in counts):
+        counts = [c for c in counts if not (c["key"] == "available" and c["value"] == 0)]
     return {"total": whole(data.get("total")), "counts": counts}
 
 
